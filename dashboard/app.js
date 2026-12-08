@@ -1,325 +1,260 @@
+// Vantage Token Radar — Offline Interactive Dashboard & Browser-Refit Verifier
 (function () {
 'use strict';
 const $ = id => document.getElementById(id);
-const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const model = window.VantageModel, packet = window.VANTAGE_INPUT;
-if (!packet || !model) {
-	$('workspace').textContent = 'The local snapshot is missing. Open dashboard/index.html inside the prepared output directory.';
-	return;
-}
-const {snapshot, boardCheck} = packet;
-const base = model.buildFullRadar(snapshot,model.defaults), L = base.ledger, audit = base.audit;
-let radar = base, state, drawerOpener, previousParams = '';
-const integer = x => Math.round(x).toLocaleString('en-US');
-const compact = x => {
-	if (x == null) return '—';
-	for (const [scale,unit] of [[1e9,'B'],[1e6,'M'],[1e3,'K']]) if (Math.abs(x)>=scale) {
-		const v=x/scale, d=Math.abs(v)>=100?0:Math.abs(v)>=10?1:2;
-		return '$'+(d?v.toFixed(d):Math.round(v))+unit;
-	}
-	return '$'+integer(x);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const Model = window.VantageModel, Input = window.VANTAGE_INPUT;
+if (!Model || !Input) { $('work-area').textContent = 'Missing local snapshot payload.'; return; }
+
+const { snapshot, boardCheck } = Input, base = Model.buildFullRadar(snapshot, Model.defaults);
+const ledger = base.ledger, audit = base.audit;
+let radar = base, st = null, focusBack = null, scenKey = '';
+
+const TIERS = { watchlist: 'WL', early: 'Early', off_wl: 'Parent' };
+const VIEWS = { board: 'Pre-token board', peers: 'Live-token peers', calibration: 'Model & audit' };
+const SORTS = { implied: 'implied_value_usd', tvl: 'tvl_usd', change_7d: 'change_7d', age: 'age_days', odds: 'launch_odds_12m', net_ev: 'farm_net_usd', net_hr: 'farm_net_per_hr' };
+const DEF = { tab: 'board', tier: 'all', verdict: 'all', cat: '', chain: '', q: '', sort: 'implied', dir: -1, detail: '', cap: Model.defaults.capital, airdrop: Model.defaults.airdropPct, carry: Model.defaults.carryExp };
+const BASE_KEY = `${DEF.cap}|${DEF.airdrop}|${DEF.carry}`;
+
+const fmtInt = n => Math.round(n).toLocaleString('en-US');
+const fmtUsd = n => `${n < 0 ? '−$' : '$'}${Math.abs(n).toFixed(2)}`;
+const fmtPct = (f, d = 1) => `${(100 * f).toFixed(d)}%`;
+const fmtAge = d => (d == null ? 'Unlisted' : d < 365 ? `${d}d` : `${(d / 365).toFixed(1)}y`);
+const tag = (t, k = t) => `<span class="tag tag-${esc(k)}">${esc(t)}</span>`;
+const compactUsd = n => {
+  if (n == null || !Number.isFinite(n)) return '—';
+  for (const [d, u] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']]) if (Math.abs(n) >= d) { const v = n / d, p = Math.abs(v) >= 100 ? 0 : Math.abs(v) >= 10 ? 1 : 2; return `$${p ? v.toFixed(p) : Math.round(v)}${u}`; }
+  return `$${fmtInt(n)}`;
 };
-const usd = x => (x<0?'−$':'$')+Math.abs(x).toFixed(2);
-const pct = (v,n=1) => (100*v).toFixed(n)+'%';
-const fixed = v => v.toFixed(3);
-const tierNames = {watchlist:'WL',early:'Early',off_wl:'Parent'};
-const tabNames = {board:'Pre-token board',peers:'Live-token peers',calibration:'Model & audit'};
-const sortKeys = {implied:'implied_value_usd',tvl:'tvl_usd',change_7d:'change_7d',age:'age_days',odds:'launch_odds_12m',net_ev:'farm_net_usd',net_hr:'farm_net_per_hr'};
-const pill = (s,c=s) => `<span class="pill ${esc(c)}">${esc(s)}</span>`;
-const age = d => d===null?'Unlisted':d<365?`${d}d`:`${(d/365).toFixed(1)}y`;
-const growth = n => n===null?'<span class="muted">7d n/a</span>':`<span class="${n<0?'negative':'positive'}">${n>0?'+':''}${n.toFixed(1)}%</span>`;
-const tags = r => pill(tierNames[r.tier],r.tier)+(r.live_sibling?pill('Sibling','sibling'):'')+(r.isLegacyHoldout?pill('Legacy','legacy'):'');
-const link = (title,delta,cls='') => `<a class="${cls}" href="#${esc(makeHash({...state,...delta}))}">${esc(title)}</a>`;
-const defaultState={tab:'board',tier:'all',verdict:'all',cat:'',chain:'',q:'',sort:'implied',dir:-1,detail:'',cap:model.defaults.capital,airdrop:model.defaults.airdropPct,carry:model.defaults.carryExp};
-const defaultKey=[model.defaults.capital,model.defaults.airdropPct,model.defaults.carryExp].join('/');
-function readHash() {
-	const query=new URLSearchParams(location.hash.slice(1)), result={...defaultState};
-	for (const [k,v] of query) if (Object.hasOwn(result,k)) result[k]=v;
-	for (const [k,opts] of Object.entries({tab:Object.keys(tabNames),tier:['all',...Object.keys(tierNames)],verdict:['all','FARM','MARGINAL','SKIP'],sort:Object.keys(sortKeys)})) {
-		if (!opts.includes(result[k])) result[k]=defaultState[k];
-	}
-	result.dir=Number(result.dir)===1?1:-1;
-	for (const [k,min,max] of [['cap',100,50000],['airdrop',0,25],['carry',0,1]]) {
-		const n=Number(result[k]);
-		result[k]=Number.isFinite(n)?Math.max(min,Math.min(max,n)):defaultState[k];
-	}
-	return result;
-}
+const growthHtml = v => (v == null ? '<span class="record-cell">7d n/a</span>' : `<span class="${v < 0 ? 'neg-num' : 'pos-num'}">${v > 0 ? '+' : ''}${v.toFixed(1)}%</span>`);
+const badgesHtml = r => tag(TIERS[r.tier], r.tier) + (r.live_sibling ? tag(`Sibling ${r.live_sibling.symbol}`, 'sibling') : '') + (r.isLegacyHoldout ? tag('Legacy', 'legacy') : '');
+
 function makeHash(s) {
-	const p=new URLSearchParams();
-	for (const k of Object.keys(defaultState)) if (s[k]!==defaultState[k] || k==='tab') p.set(k,s[k]);
-	return p.toString();
+  const qp = new URLSearchParams();
+  for (const k of Object.keys(DEF)) if (s[k] !== DEF[k] || k === 'tab') qp.set(k, String(s[k]));
+  return qp.toString();
 }
-function change(delta,push=false) {
-	state={...state,...delta};
-	const hash='#'+makeHash(state);
-	if (hash!==location.hash) history[push?'pushState':'replaceState'](null,'',hash);
-	for (const a of $('tabs').children) a.hash=makeHash({...state,tab:a.dataset.tab,detail:''});
+function readHash() {
+  const qp = new URLSearchParams(location.hash.slice(1)), o = { ...DEF };
+  qp.forEach((v, k) => { if (Object.hasOwn(o, k)) o[k] = v; });
+  if (!VIEWS[o.tab]) o.tab = DEF.tab;
+  if (!['all','watchlist','early','off_wl'].includes(o.tier)) o.tier = 'all';
+  if (!['all','FARM','MARGINAL','SKIP'].includes(o.verdict)) o.verdict = 'all';
+  if (!SORTS[o.sort]) o.sort = 'implied';
+  o.dir = Number(o.dir) === 1 ? 1 : -1;
+  for (const [k, lo, hi] of [['cap',100,50000],['airdrop',0,25],['carry',0,1]]) { const n = Number(o[k]); o[k] = Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : DEF[k]; }
+  return o;
 }
-function verifyBrowserRefit(r,check) {
-	const rows=new Map(r.boardRows.map(p=>[p.slug,p]));
-	let match=0, diff=0;
-	for (const [slug,rank,value] of check.rows) {
-		const p=rows.get(slug);
-		if (!p) continue;
-		diff=Math.max(diff,Math.abs(value-p.implied_value_usd));
-		if (rank===p.rank && value===p.implied_value_usd) match++;
-	}
-	const watch=snapshot.watchlist.filter(s=>rows.has(s)).length;
-	const ok=match===check.count && rows.size===check.count && watch===check.watchlist_count && L.total===snapshot.protocols.length;
-	return `<div class="integrity ${ok?'':'failed'}"><i>${ok?'✓':'!'}</i><span>${match}/${check.count} browser-refitted, $${integer(diff)} max diff vs board.json <em>·</em> ${watch}/${check.watchlist_count} watchlist <em>·</em> ${L.total}/${snapshot.protocols.length} accounted</span></div>`;
+function patchState(delta, push = false) {
+  st = { ...st, ...delta };
+  const h = `#${makeHash(st)}`;
+  if (h !== location.hash) history[push ? 'pushState' : 'replaceState'](null, '', h);
+  const nav = $('view-tabs');
+  if (nav) Array.from(nav.children).forEach(a => { a.hash = makeHash({ ...st, tab: a.dataset.tab, detail: '' }); });
 }
-const integrity=verifyBrowserRefit(base,boardCheck);
-function scenario() {
-	const key=[state.cap,state.airdrop,state.carry].join('/');
-	if (previousParams===key) return;
-	const params={...model.defaults,capital:state.cap,airdropPct:state.airdrop,carryExp:state.carry};
-	radar=key===defaultKey?base:model.scoreScenario(snapshot,params,base.fit);
-	previousParams=key;
+
+function verifyBrowserRefit(r, check) {
+  const map = new Map(r.boardRows.map(x => [x.slug, x]));
+  let matched = 0, maxDelta = 0;
+  for (const [slug, rank, val] of check.rows) {
+    const f = map.get(slug);
+    if (!f) continue;
+    maxDelta = Math.max(maxDelta, Math.abs(val - f.implied_value_usd));
+    if (f.rank === rank && f.implied_value_usd === val) matched++;
+  }
+  const wl = snapshot.watchlist.filter(s => map.has(s)).length;
+  const ok = matched === check.count && map.size === check.count && wl === check.watchlist_count && ledger.total === snapshot.protocols.length;
+  return `<div class="verify-bar${ok ? '' : ' is-err'}"><span class="verify-mark">${ok ? '✓' : '!'}</span><span>${matched}/${check.count} browser-refitted, $${fmtInt(maxDelta)} max diff vs board.json <span class="verify-sep">·</span> ${wl}/${check.watchlist_count} watchlist <span class="verify-sep">·</span> ${ledger.total}/${snapshot.protocols.length} protocols accounted</span></div>`;
 }
-function metric(title,number,desc) {
-	return `<article class="metric"><div class="kicker">${title}</div><strong>${number}</strong><small>${desc}</small></article>`;
+const integrityHtml = verifyBrowserRefit(base, boardCheck);
+
+function ensureScenario() {
+  const k = `${st.cap}|${st.airdrop}|${st.carry}`;
+  if (scenKey === k) return;
+  radar = k === BASE_KEY ? base : Model.scoreScenario(snapshot, { capital: st.cap, airdropPct: st.airdrop, carryExp: st.carry }, base.fit);
+  scenKey = k;
 }
-function renderMetrics() {
-	if (state.tab==='calibration') { $('metrics').innerHTML=''; $('metrics').hidden=true; return; }
-	$('metrics').hidden=false;
-	const counts={FARM:0,MARGINAL:0,SKIP:0};
-	radar.uiRows.forEach(r=>counts[r.farm_verdict]++);
-	$('metrics').innerHTML=metric(`${L.total}-protocol ledger`,`${L.ranked} <b>ranked</b>`,`${L.watchlist}/${snapshot.watchlist.length} WL · ${L.early} early · ${L.off_wl} parent<br>${L.live} live · ${L.excluded} excluded`)+
-		metric('Value model proof',`×${audit.cv[0].medErr.toFixed(2)} <b>median error</b>`,`5-fold vs starter ×${audit.cv[1].medErr.toFixed(2)}<br>Walk-forward ×${audit.walk[0].medErr.toFixed(2)} · placebo p ${fixed(audit.valuePlacebo.pValue)}`)+
-		metric('12m launch odds proof',`${fixed(audit.odds.auc)} <b>CV AUC</b>`,`Token-status Brier ${fixed(audit.odds.brier)}<br>≥ ${compact(snapshot.floor_usd)} split AUC ${fixed(audit.split.auc)}`)+
-		metric('Pro-rata farm verdicts',`${counts.FARM} <b>farm</b><span class="mini-distribution" style="--farm:${100*counts.FARM/L.ranked}%;--marg:${100*(counts.FARM+counts.MARGINAL)/L.ranked}%"></span>`,`${counts.MARGINAL} marginal · ${counts.SKIP} skip<br>$${integer(state.cap)} capital · ${state.airdrop}% pool`);
+
+function renderHeroAndLedger() {
+  const t = { board: 'Pre-token radar', peers: 'Live-token peers', calibration: 'Model calibration & audit' };
+  const s = { board: 'Ranked by Huber conditional value × Weibull 12-month launch hazard.', peers: 'Separated live-token records calibrating the valuation curve.', calibration: 'Dual out-of-sample tests, ablations, placebo proofs and 758-protocol ledger.' };
+  $('page-head').innerHTML = `<div class="head-row"><h1>${t[st.tab]}</h1><span class="edition-tag">AS OF ${esc(snapshot.as_of)}</span></div><p class="page-sub">${s[st.tab]}</p>${integrityHtml}`;
+  $('view-tabs').innerHTML = Object.entries(VIEWS).map(([k, l]) => `<a data-tab="${k}"${st.tab === k ? ' aria-current="page"' : ''} href="#${esc(makeHash({ ...st, tab: k, detail: '' }))}">${esc(l)}</a>`).join('');
+  $('snap-date').textContent = snapshot.as_of;
 }
-function renderHeading() {
-	const titles={board:'Pre-token radar',peers:'Live-token peers',calibration:'Model calibration'};
-	const desc={board:'Protocols ranked by conditional token value × estimated 12-month launch odds.',peers:'Observed token records and the market caps behind the valuation curve.',calibration:'Out-of-sample evidence, model assumptions and the complete protocol ledger.'};
-	$('heading').innerHTML=`<div class="heading-row"><h1>${titles[state.tab]}</h1><span class="edition">AS OF ${esc(snapshot.as_of)}</span></div><p>${desc[state.tab]}</p>${integrity}`;
-	$('tabs').innerHTML=Object.entries(tabNames).map(([k,v])=>`<a data-tab="${k}" ${state.tab===k?'aria-current="page"':''} href="#${esc(makeHash({...state,tab:k,detail:''}))}">${v}</a>`).join('');
-	$('date').textContent=snapshot.as_of;
+
+function renderKpiStrip() {
+  const strip = $('kpi-strip');
+  if (st.tab === 'calibration') { strip.hidden = true; strip.innerHTML = ''; return; }
+  strip.hidden = false;
+  const vc = { FARM: 0, MARGINAL: 0, SKIP: 0 };
+  radar.uiRows.forEach(r => { vc[r.farm_verdict]++; });
+  const fp = (100 * vc.FARM / ledger.ranked).toFixed(1), mp = (100 * (vc.FARM + vc.MARGINAL) / ledger.ranked).toFixed(1);
+  const kpi = (k, h, m) => `<article class="kpi-card"><div class="kicker">${k}</div><div class="kpi-val">${h}</div><small class="kpi-meta">${m}</small></article>`;
+  strip.innerHTML =
+    kpi(`${ledger.total}-protocol ledger`, `${ledger.ranked} <span>ranked</span>`, `${ledger.watchlist}/${snapshot.watchlist.length} WL · ${ledger.early} early · ${ledger.off_wl} parent<br>${ledger.live} live separated · ${ledger.excluded} excluded`) +
+    kpi('Value model proof', `×${audit.cv[0].medErr.toFixed(2)} <span>median err</span>`, `5-fold vs starter ×${audit.cv[1].medErr.toFixed(2)}<br>Walk-forward ×${audit.walk[0].medErr.toFixed(2)} · placebo p ${audit.valuePlacebo.pValue.toFixed(3)}`) +
+    kpi('12m launch odds proof', `${audit.odds.auc.toFixed(3)} <span>CV AUC</span>`, `Brier ${audit.odds.brier.toFixed(3)} vs base ${audit.odds.baseBrier.toFixed(3)}<br>≥ ${compactUsd(snapshot.floor_usd)} split AUC ${audit.split.auc.toFixed(3)}`) +
+    kpi('Pro-rata farm verdicts', `${vc.FARM} <span>farm</span><span class="verdict-meter" style="--v-farm:${fp}%;--v-marg:${mp}%"></span>`, `${vc.MARGINAL} marginal · ${vc.SKIP} skip<br>$${fmtInt(st.cap)} capital · ${st.airdrop}% pool`);
 }
-function options(values,current,all) {
-	return `<option value="">${all}</option>`+values.map(v=>`<option ${v===current?'selected':''} value="${esc(v)}">${esc(v)}</option>`).join('');
+
+const optList = (arr, sel, all) => `<option value="">${esc(all)}</option>` + arr.map(v => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(v)}</option>`).join('');
+
+function renderFilterBar(isPeers) {
+  const src = isPeers ? radar.livePeers : radar.uiRows;
+  const cats = [...new Set(src.map(p => p.category).filter(Boolean))].sort(), chains = [...new Set(src.flatMap(p => p.chains || []))].sort();
+  const tier = isPeers ? '' : `<div class="tier-group" aria-label="Tier filter">${[['all','All tiers'],['watchlist','Watchlist'],['early','Early'],['off_wl','Parent']].map(([k, l]) => `<button type="button" data-tier="${k}" aria-pressed="${st.tier === k}">${l}</button>`).join('')}</div>`;
+  const verd = isPeers ? '' : `<select id="f-verdict" aria-label="Farm verdict">${['all','FARM','MARGINAL','SKIP'].map(v => `<option value="${v}"${st.verdict === v ? ' selected' : ''}>${v === 'all' ? 'All verdicts' : v}</option>`).join('')}</select>`;
+  return `<div class="toolbar-row"><div class="search-box"><span aria-hidden="true">⌕</span><input id="f-query" type="search" aria-label="Search protocols" placeholder="Search name, category, chain…" value="${esc(st.q)}"></div>${tier}<select id="f-cat" aria-label="Category">${optList(cats, st.cat, 'All categories')}</select><select id="f-chain" aria-label="Chain">${optList(chains, st.chain, 'All chains')}</select>${verd}</div>`;
 }
-function filters(peers=false) {
-	const pool=peers?radar.livePeers:radar.uiRows;
-	const cats=[...new Set(pool.map(p=>p.category).filter(Boolean))].sort(), chains=[...new Set(pool.flatMap(p=>p.chains))].sort();
-	return `<div class="filters"><div class="search"><span aria-hidden="true">⌕</span><input id="q" type="search" aria-label="Search protocols" placeholder="Search protocols…" value="${esc(state.q)}"></div>
-		${peers?'':`<div class="segments" aria-label="Protocol tier">${['all','watchlist','early','off_wl'].map((k,i)=>`<button data-tier="${k}" aria-pressed="${k===state.tier}">${['All tiers','Watchlist','Early','Parent'][i]}</button>`).join('')}</div>`}
-		<select id="cat" aria-label="Category">${options(cats,state.cat,'All categories')}</select><select id="chain" aria-label="Chain">${options(chains,state.chain,'All chains')}</select>
-		${peers?'':`<select id="verdict" aria-label="Farm verdict">${['all','FARM','MARGINAL','SKIP'].map(v=>`<option ${v===state.verdict?'selected':''} value="${v}">${v==='all'?'All verdicts':v}</option>`).join('')}</select>`}</div>`;
+
+function renderWhatIfBar() {
+  const sl = (id, l, mn, mx, sp, v, t) => `<label class="slider-ctl"><span>${l}</span><input id="${id}" type="range" min="${mn}" max="${mx}" step="${sp}" value="${v}" aria-label="${l}"><output for="${id}">${t}</output></label>`;
+  return `<div class="whatif-row"><span class="whatif-label">What-if</span>${sl('s-cap','Capital',250,50000,250,st.cap,'$'+fmtInt(st.cap))}${sl('s-airdrop','Pool',1,25,0.5,st.airdrop,st.airdrop+'%')}${sl('s-carry','7d carry',0,1,0.05,st.carry,st.carry.toFixed(2))}<button type="button" id="btn-reset" class="reset-btn">Reset</button></div>`;
 }
-function slider(key,title,min,max,step,val) {
-	return `<label class="slider"><span>${title}</span><input aria-label="${title}" id="${key}" type="range" min="${min}" max="${max}" step="${step}" value="${state[key]}"><output for="${key}">${val}</output></label>`;
+
+function matchesFilters(p) {
+  if (st.cat && p.category !== st.cat) return false;
+  if (st.chain && !(p.chains || []).includes(st.chain)) return false;
+  return !st.q || [p.name, p.slug, p.category, p.symbol, (p.chains || []).join(' ')].join(' ').toLowerCase().includes(st.q.trim().toLowerCase());
 }
-function whatIf() {
-	return `<div class="whatif"><b>What-if</b>${slider('cap','Capital',100,50000,100,'$'+integer(state.cap))}${slider('airdrop','Pool',0,25,0.25,state.airdrop+'%')}${slider('carry','7d carry',0,1,0.01,state.carry.toFixed(2))}<button id="reset" class="text-btn">Reset</button></div>`;
+
+function applyFiltersAndSort(rows) {
+  const f = SORTS[st.sort];
+  return rows.filter(r => matchesFilters(r) && (st.tier === 'all' || r.tier === st.tier) && (st.verdict === 'all' || r.farm_verdict === st.verdict))
+    .sort((a, b) => ((a[f] === null) - (b[f] === null)) || ((a[f] - b[f]) * st.dir) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
 }
-function matches(p) {
-	return (!state.cat || state.cat===p.category) && (!state.chain || p.chains.includes(state.chain)) &&
-		(!state.q || [p.name,p.slug,p.category,p.symbol,...p.chains].join(' ').toLowerCase().includes(state.q.trim().toLowerCase()));
+
+const sortBtn = (k, lbl) => `<button type="button" class="sort-btn${st.sort === k ? ' is-active' : ''}" data-sort="${k}">${lbl} <span>${st.sort === k ? (st.dir === 1 ? '↑' : '↓') : '↕'}</span></button>`;
+
+function renderBoardTable() {
+  const rows = applyFiltersAndSort(radar.uiRows), maxV = radar.uiRows[0].implied_value_usd || 1;
+  const body = rows.map(r => `<tr data-slug="${esc(r.slug)}"><td class="rank-cell"><b>${String(r.rank).padStart(2,'0')}</b><small>${r.rank_p10}–${r.rank_p90}</small></td><td><a class="proto-link" href="#${esc(makeHash({ ...st, detail: r.slug }))}">${esc(r.name)}</a><small>${esc(r.category || 'Unclassified')} · ${esc(r.econ.recommendedChain)}<span class="badge-row">${badgesHtml(r)}</span></small></td><td><b>${compactUsd(r.tvl_usd)}</b><small>${growthHtml(r.change_7d)}</small></td><td>${fmtAge(r.age_days)}</td><td>${compactUsd(r.conditional_value_usd)}<small>× ${fmtPct(r.launch_odds_12m)}</small></td><td class="implied-cell"><b>${compactUsd(r.implied_value_usd)}</b><span class="val-track"><i style="width:${Math.max(3, Math.round(100 * r.implied_value_usd / maxV))}%"></i></span><small>${compactUsd(r.value_p10_usd)}–${compactUsd(r.value_p90_usd)}</small></td><td>${tag(r.farm_verdict)}<small>${fmtUsd(r.farm_net_usd)} · ${fmtUsd(r.farm_net_per_hr)}/h</small></td><td class="record-cell">No token on record</td></tr>`).join('');
+  return `<div class="table-bar"><strong>Ranked pre-token protocols</strong><span class="table-count">${rows.length} / ${ledger.ranked}</span>${radar === base ? '' : '<span class="scenario-note">What-if active · verified at defaults</span>'}</div><div class="table-scroll"><table class="radar-table"><thead><tr><th>Rank<small>P10–P90</small></th><th>Protocol</th><th>${sortBtn('tvl','TVL')} / ${sortBtn('change_7d','7d')}</th><th>${sortBtn('age','Age')}</th><th>Cond. × ${sortBtn('odds','12m odds')}</th><th>${sortBtn('implied','Implied value')}</th><th>${sortBtn('net_ev','Net EV')} / ${sortBtn('net_hr','Hr')}</th><th>Token record</th></tr></thead><tbody>${body}</tbody></table></div>${rows.length ? '' : '<div class="empty-box"><b>No protocols match these filters</b><button type="button" data-clear="1">Clear filters</button></div>'}`;
 }
-function sortBtn(k,title) {
-	const current=state.sort===k;
-	return `<button class="sort ${current?'active':''}" data-sort="${k}" aria-label="Sort by ${title}">${title} <span aria-hidden="true">${current?(state.dir===1?'↑':'↓'):'↕'}</span></button>`;
-}
-function boardTable() {
-	const rows=radar.uiRows.filter(r=>matches(r) && (state.tier==='all'||state.tier===r.tier) && (state.verdict==='all'||state.verdict===r.farm_verdict));
-	const key=sortKeys[state.sort];
-	rows.sort((a,b)=>{
-		const x=a[key], y=b[key];
-		return (x===null)-(y===null) || (x-y)*state.dir || (a.slug<b.slug?-1:a.slug>b.slug?1:0);
-	});
-	const max=radar.uiRows[0].implied_value_usd;
-	const tr=rows.map(r=>`<tr data-slug="${esc(r.slug)}">
-		<td class="rank"><b>${String(r.rank).padStart(2,'0')}</b><small>${r.rank_p10}–${r.rank_p90}</small></td>
-		<td class="identity">${link(r.name,{detail:r.slug},'protocol')}<small>${esc(r.category || 'Unclassified')} · ${esc(r.econ.recommendedChain)} <span class="badges">${tags(r)}</span></small></td>
-		<td><b>${compact(r.tvl_usd)}</b><small>${growth(r.change_7d)}</small></td><td>${age(r.age_days)}</td>
-		<td>${compact(r.conditional_value_usd)}<small>× ${pct(r.launch_odds_12m)}</small></td>
-		<td class="implied"><b>${compact(r.implied_value_usd)}</b><span class="value-bar"><i style="width:${100*r.implied_value_usd/max}%"></i></span><small>${compact(r.value_p10_usd)}–${compact(r.value_p90_usd)}</small></td>
-		<td>${pill(r.farm_verdict)}<small>${usd(r.farm_net_usd)} · ${usd(r.farm_net_per_hr)}/h</small></td><td class="record">No token on record</td></tr>`).join('');
-	return `<div class="table-caption"><strong>Ranked protocols</strong><span>${rows.length} / ${L.ranked}</span>${radar!==base?'<b class="scenario-tag">What-if scenario · integrity checked at defaults</b>':''}</div>
-		<div class="scroll"><table class="board"><thead><tr><th>Rank<small>P10–P90</small></th><th>Protocol</th><th>${sortBtn('tvl','TVL')} / ${sortBtn('change_7d','7d')}</th><th>${sortBtn('age','Age')}</th><th>Cond. × ${sortBtn('odds','12m odds')}</th><th>${sortBtn('implied','Implied value')}</th><th>${sortBtn('net_ev','Net EV')} / ${sortBtn('net_hr','Hr')}</th><th>Record</th></tr></thead><tbody>${tr}</tbody></table></div>${rows.length?'':empty()}`;
-}
-const empty=()=>'<div class="empty"><b>No matching protocols</b><button data-clear>Clear filters</button></div>';
+
 function renderLivePeersView() {
-	const rows=radar.livePeers.filter(matches).sort((a,b)=>(b.mcap_usd??-1)-(a.mcap_usd??-1) || (a.slug<b.slug?-1:1));
-	const m=radar.sizeCurve;
-	return `<div class="table-caption"><strong>Observed market records</strong><span>${rows.length} / ${L.live} · ${m.n} non-CEX calibration peers</span></div>
-		<div class="scroll"><table><thead><tr>${['Protocol','Category','Symbol','TVL','7d','Actual cap','Huber predicted','Mcap / TVL'].map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>
-		${rows.map(p=>`<tr><td><b>${esc(p.name)}</b></td><td>${esc(p.category)}</td><td>${esc(p.symbol || '—')}</td><td>${compact(p.tvl_usd)}</td><td>${growth(p.change_7d)}</td><td>${compact(p.mcap_usd)}</td><td>${compact(model.computeConditionalValue(p,m,0).condValue)}</td><td>${p.mcap_usd===null?'—':(p.mcap_usd/p.tvl_usd).toFixed(3)+'×'}</td></tr>`).join('')}</tbody></table></div>${rows.length?'':empty()}`;
+  const rows = radar.livePeers.filter(matchesFilters).sort((a, b) => ((b.mcap_usd ?? -1) - (a.mcap_usd ?? -1)) || (a.slug < b.slug ? -1 : 1)), c = radar.sizeCurve;
+  const body = rows.map(p => `<tr><td><b>${esc(p.name)}</b></td><td>${esc(p.category || 'Other')}</td><td>${esc(p.symbol || '—')}</td><td>${compactUsd(p.tvl_usd)}</td><td>${growthHtml(p.change_7d)}</td><td>${compactUsd(p.mcap_usd)}</td><td>${compactUsd(Model.computeConditionalValue(p, c, 0).condValue)}</td><td>${p.mcap_usd == null ? '—' : (p.mcap_usd / p.tvl_usd).toFixed(3) + '×'}</td></tr>`).join('');
+  return `<div class="table-bar"><strong>Separated live-token protocols</strong><span class="table-count">${rows.length} / ${ledger.live} live tokens · ${c.n} non-CEX calibration peers</span></div><div class="table-scroll"><table><thead><tr><th>Protocol</th><th>Category</th><th>Symbol</th><th>TVL</th><th>7d</th><th>Actual mcap</th><th>Huber predicted</th><th>Mcap / TVL</th></tr></thead><tbody>${body}</tbody></table></div>${rows.length ? '' : '<div class="empty-box"><b>No live-token peers match</b><button type="button" data-clear="1">Clear filters</button></div>'}`;
 }
-function renderSizeCurveSvg(selected=null) {
-	const m=radar.sizeCurve, peers=radar.fit.universe.valuePeers, s=m.peersSummary;
-	const carried=selected?model.computeConditionalValue(selected,m,state.carry):null;
-	const width=488,height=selected?174:198,left=56,right=14,top=22,bottom=30, xmax=width-right,ymax=height-bottom;
-	const loX=6,hiX=Math.ceil(Math.log10(Math.max(s.maxTvl,carried?.tvlCarried || 1)));
-	const loY=Math.floor(Math.log10(Math.min(...peers.map(p=>p.mcap_usd)))),hiY=Math.ceil(Math.log10(Math.max(...peers.map(p=>p.mcap_usd))));
-	const x=v=>left+(Math.log10(v)-loX)/(hiX-loX)*(xmax-left);
-	const y=v=>ymax-(Math.log10(v)-loY)/(hiY-loY)*(ymax-top);
-	const curve=(xx,spread=0)=>y(Math.exp(m.intercept+m.slope*xx*Math.LN10+spread));
-	const line=(x1,y1,x2,y2,cls)=>`<line class="${cls}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
-	let grid='';
-	for(let i=loX;i<=hiX;i++) {
-		const pos=x(10**i);
-		grid+=line(pos,top,pos,ymax,'grid')+`<text x="${pos}" y="${ymax+14}" text-anchor="middle">${compact(10**i)}</text>`;
-	}
-	for(let i=loY;i<=hiY;i+=2) {
-		const pos=y(10**i);
-		grid+=line(left,pos,xmax,pos,'grid')+`<text x="${left-6}" y="${pos+3}" text-anchor="end">${compact(10**i)}</text>`;
-	}
-	let marker='';
-	if(selected) {
-		const xx=x(carried.tvlCarried),yy=y(carried.condValue), end=xx>(xmax+left)/2;
-		marker=line(xx,top,xx,ymax,'cross')+line(left,yy,xmax,yy,'cross')+
-			`<circle class="selected-dot" cx="${xx}" cy="${yy}" r="4"/><text class="point-label" x="${xx+(end?-7:7)}" y="${yy-7}" text-anchor="${end?'end':'start'}">${esc(selected.name)}</text>`;
-	}
-	return `<svg class="chart scatter" viewBox="0 0 ${width} ${height}" role="img" aria-label="Log-scale TVL versus market cap for ${peers.length} calibration peers${selected?', with '+esc(selected.name)+' at its conditional value':''}">
-		${grid}<svg x="${left}" y="${top}" width="${xmax-left}" height="${ymax-top}" viewBox="${left} ${top} ${xmax-left} ${ymax-top}">
-		<polygon class="band" points="${left},${curve(loX,s.p10)} ${xmax},${curve(hiX,s.p10)} ${xmax},${curve(hiX,s.p90)} ${left},${curve(loX,s.p90)}"/>
-		${peers.map(p=>`<circle class="peer-dot" cx="${x(p.tvl_usd)}" cy="${y(p.mcap_usd)}" r="2.4"><title>${esc(p.name)} · ${compact(p.mcap_usd)}</title></circle>`).join('')}
-		${line(left,curve(loX),xmax,curve(hiX),'fit-line')}${selected?'':line(left,y(0.25*10**loX),xmax,y(0.25*10**hiX),'starter-line')}${marker}</svg>
-		<text x="${left}" y="${height-1}">TVL (USD, log scale)</text><text x="${left-6}" y="11" text-anchor="end">Cap</text></svg>
-		<div class="legend"><span class="dot-key">Peers</span><span class="line-key">Huber fit</span><span class="band-key">80% residual band</span>${selected?'':'<span class="dash-key">0.25 × TVL</span>'}</div>`;
+
+function renderSizeCurveSvg(sel) {
+  const c = radar.sizeCurve, peers = radar.fit.universe.valuePeers, sum = c.peersSummary, car = sel ? Model.computeConditionalValue(sel, c, st.carry) : null;
+  const W = 472, H = sel ? 150 : 184, L = 52, R = 14, T = 20, B = 27, xM = W - R, yM = H - B;
+  const loX = 6, hiX = Math.ceil(Math.log10(Math.max(sum.maxTvl, car ? car.tvlCarried : 1)));
+  const caps = peers.map(p => p.mcap_usd), loY = Math.floor(Math.log10(Math.min(...caps))), hiY = Math.ceil(Math.log10(Math.max(...caps)));
+  const sx = v => L + (Math.log10(v) - loX) / (hiX - loX) * (xM - L), sy = v => yM - (Math.log10(v) - loY) / (hiY - loY) * (yM - T);
+  const fy = (ex, off = 0) => sy(Math.exp(c.intercept + c.slope * ex * Math.LN10 + off));
+  let axes = '';
+  for (let e = loX; e <= hiX; e++) { const x = sx(10 ** e); axes += `<line class="svg-grid" x1="${x}" y1="${T}" x2="${x}" y2="${yM}"/><text x="${x}" y="${yM + 13}" text-anchor="middle">${compactUsd(10 ** e)}</text>`; }
+  for (let e = loY; e <= hiY; e += 2) { const y = sy(10 ** e); axes += `<line class="svg-grid" x1="${L}" y1="${y}" x2="${xM}" y2="${y}"/><text x="${L - 5}" y="${y + 3}" text-anchor="end">${compactUsd(10 ** e)}</text>`; }
+  const pts = `${L},${fy(loX, sum.p10)} ${xM},${fy(hiX, sum.p10)} ${xM},${fy(hiX, sum.p90)} ${L},${fy(loX, sum.p90)}`;
+  const dots = peers.map(p => `<circle class="svg-peer" cx="${sx(p.tvl_usd).toFixed(1)}" cy="${sy(p.mcap_usd).toFixed(1)}" r="2.3"><title>${esc(p.name)} · ${compactUsd(p.mcap_usd)}</title></circle>`).join('');
+  let focus = '';
+  if (sel) {
+    const px = sx(car.tvlCarried), py = sy(car.condValue), fl = px > (L + xM) / 2;
+    focus = `<line class="svg-cross" x1="${px}" y1="${T}" x2="${px}" y2="${yM}"/><line class="svg-cross" x1="${L}" y1="${py}" x2="${xM}" y2="${py}"/><circle class="svg-focus" cx="${px}" cy="${py}" r="4.2"/><text class="svg-label" x="${px + (fl ? -7 : 7)}" y="${py - 6}" text-anchor="${fl ? 'end' : 'start'}">${esc(sel.name)}</text>`;
+  }
+  const stLine = sel ? '' : `<line class="svg-starter" x1="${L}" y1="${sy(0.25 * 10 ** loX)}" x2="${xM}" y2="${sy(0.25 * 10 ** hiX)}"/>`;
+  return `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Log-log TVL versus market cap">${axes}<svg x="${L}" y="${T}" width="${xM - L}" height="${yM - T}" viewBox="${L} ${T} ${xM - L} ${yM - T}"><polygon class="svg-band" points="${pts}"/>${dots}<line class="svg-fit" x1="${L}" y1="${fy(loX)}" x2="${xM}" y2="${fy(hiX)}"/>${stLine}${focus}</svg><text x="${L}" y="${H - 2}">TVL (USD, log scale)</text><text x="${L - 5}" y="11" text-anchor="end">Mcap</text></svg><div class="chart-legend"><span class="lg-dot">119 peers</span><span>Huber fit</span><span class="lg-band">80% peer band</span>${sel ? '' : '<span class="lg-dash">0.25 × TVL starter</span>'}</div>`;
 }
-function ratesSvg() {
-	const m=radar.oddsModel, cats=Object.entries(m.categoryRates).sort((a,b)=>b[1].n-a[1].n || (a[0]<b[0]?-1:1)).slice(0,5);
-	let bars='', y=18;
-	function bar(title,rate,n,cls) {
-		const width=226*(rate??0);
-		bars+=`<text x="0" y="${y}">${esc(title)}</text><rect class="track" x="136" y="${y-8}" width="226" height="7" rx="2"/><rect class="${cls}" x="136" y="${y-8}" width="${width}" height="7" rx="2"/><text x="375" y="${y}">${rate===null?'—':pct(rate,0)} · n ${n}</text>`;
-		y+=15;
-	}
-	m.ageBuckets.forEach(b=>bar(b.label,b.rate,b.n,'age-bar')); y+=9;
-	cats.forEach(([cat,b])=>bar(cat,b.tok/b.n,b.n,'cat-bar'));
-	return `<svg class="chart rates" viewBox="0 0 466 ${y}" role="img" aria-label="Recorded-token prevalence by listing age and the five largest categories">${bars}</svg>
-		<div class="legend"><span class="band-key">Listing age</span><span class="line-key">Largest categories · observed rates</span></div>`;
+
+function renderCohortBarsSvg() {
+  const om = radar.oddsModel, cats = Object.entries(om.categoryRates).sort((a, b) => (b[1].n - a[1].n) || (a[0] < b[0] ? -1 : 1)).slice(0, 5);
+  let body = '', y = 14;
+  const bar = (l, r, n, cls) => { body += `<text x="0" y="${y}">${esc(l)}</text><rect class="svg-track" x="134" y="${y - 7.5}" width="216" height="6.5" rx="2"/><rect class="${cls}" x="134" y="${y - 7.5}" width="${(216 * (r || 0)).toFixed(1)}" height="6.5" rx="2"/><text x="360" y="${y}">${r == null ? '—' : fmtPct(r, 0)} · n ${n}</text>`; y += 14; };
+  om.ageBuckets.forEach(b => bar(b.label, b.rate, b.n, 'svg-age')); y += 6;
+  cats.forEach(([k, e]) => bar(k, e.tok / e.n, e.n, 'svg-cat'));
+  return `<svg class="chart-svg" viewBox="0 0 456 ${Math.ceil(y)}" role="img" aria-label="Observed token prevalence by age and category">${body}</svg><div class="chart-legend"><span class="lg-band">Listing age</span><span>Top 5 categories (observed token share)</span></div>`;
 }
-function facts(entries) {
-	return `<dl class="facts">${entries.map(([name,value])=>`<div><dt>${name}</dt><dd>${value}</dd></div>`).join('')}</dl>`;
-}
+
+const kv = pairs => `<dl class="kv-list">${pairs.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
+
 function renderDetailDrawer(r) {
-	const e=r.econ,m=radar.sizeCurve,c=model.computeConditionalValue(r,m,state.carry);
-	return `<header class="drawer-head"><button class="close" id="close" aria-label="Close protocol details">×</button>
-		<div class="kicker">Rank #${r.rank} <span>· bootstrap ${r.rank_p10}–${r.rank_p90}</span></div>
-		<h2 id="detail-name">${esc(r.name)}</h2><p>${esc(r.category)} · ${r.chains.map(esc).join(' / ')}</p>
-		<div class="detail-badges">${tags(r)}${pill(e.verdict)}<span>Records no token on DefiLlama</span></div></header>
-		<div class="drawer-body drawer-grid"><div class="drawer-col"><section><h3>Valuation waterfall</h3>
-		${facts([['Snapshot TVL',compact(r.tvl_usd)],['Damped 4-week carry',`${c.carryFactor.toFixed(3)}× → ${compact(c.tvlCarried)}`],['Huber conditional value',compact(r.conditional_value_usd)],['12-month launch hazard',pct(r.launch_odds_12m)]])}
-		<p class="note">Peer token rate F(t) ${pct(r.peer_token_rate)} · Category rate ${pct(r.catTokenRate)} · Age ${age(r.age_days)}${c.growthUnreported?' · 7d unreported':''}.</p>
-		<div class="highlight"><span>Implied launch value<b>${compact(r.implied_value_usd)}</b></span><small>80% peer band<br>${compact(r.value_p10_usd)}–${compact(r.value_p90_usd)}</small></div></section>
-		<section><h3>Where ${esc(r.name)} fits</h3>${renderSizeCurveSvg(r)}</section>
-		<section><div class="section-head"><h3>Pro-rata farm economics</h3>${pill(e.verdict)}</div>
-		<p class="note">$${integer(state.cap)} on ${esc(e.recommendedChain)} (${e.tier}) · ${e.holdDays}d${e.gasSaved?' · Saves '+usd(e.gasSaved)+' vs ETH L1':''}.</p>
-		${facts([['Gross EV · '+state.airdrop+'% pool',usd(e.grossEvUsd)],['Gas · setup + weekly + exit','−'+usd(e.gasTotalUsd)],['Opportunity · '+radar.params.oppAprPct+'% APR','−'+usd(e.oppCostUsd)],['Friction · '+pct(e.frictionRate,2),'−'+usd(e.frictionUsd)],['Net EV / active hr',usd(e.netEvUsd)+' / '+usd(e.netPerHr)],['Break-even capital',e.breakevenCapital===null?'No positive break-even':'$'+integer(e.breakevenCapital)]])}
-		</section></div><div class="drawer-col"><section><h3>Concrete 6-step farm playbook</h3>
-		<p class="note">Exact steps mirrored in board.json. Gross EV spans 12m; costs span the ${e.holdDays}-day hold.</p>
-		<ol class="playbook">${r.steps.map((step,i)=>`<li><span>${String(i+1).padStart(2,'0')}</span><div><h4>${esc(step.title)}</h4><p>${esc(step.text)}</p><div class="step-meta"><small>${esc(step.cost)}</small><small>${esc(step.time)}</small></div></div></li>`).join('')}</ol></section></div></div>`;
+  const e = r.econ, car = Model.computeConditionalValue(r, radar.sizeCurve, st.carry), comps = Model.findNearestPeers(r, radar.fit.universe.valuePeers, 3);
+  const compsTbl = `<table class="comps-table"><thead><tr><th>Closest live peer</th><th>Ticker</th><th>TVL</th><th>Actual cap</th></tr></thead><tbody>${comps.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.symbol)}</td><td>${compactUsd(c.tvl_usd)}</td><td>${compactUsd(c.mcap_usd)}</td></tr>`).join('')}</tbody></table>`;
+  const steps = r.steps.map((s, i) => `<li><span class="step-num">${String(i + 1).padStart(2,'0')}</span><div><h4>${esc(s.title)}</h4><p>${esc(s.text)}</p><div class="step-pills"><span>${esc(s.cost)}</span><span>${esc(s.time)}</span></div></div></li>`).join('');
+  return `<header class="drawer-top"><button type="button" class="drawer-close" id="btn-close-drawer" aria-label="Close protocol details">×</button><div class="kicker">Rank #${r.rank} · bootstrap ${r.rank_p10}–${r.rank_p90}</div><h2 id="drawer-title">${esc(r.name)}</h2><p class="drawer-sub">${esc(r.category || 'Unclassified')} · ${r.chains.map(esc).join(' / ')}</p><div class="drawer-tags">${badgesHtml(r)}${tag(e.verdict)}<span>Records no token on DefiLlama</span></div></header>` +
+    `<div class="drawer-cols"><div class="drawer-pane"><section><h3>Valuation waterfall</h3>${kv([['Snapshot TVL',compactUsd(r.tvl_usd)],['Damped 4-week carry',`${car.carryFactor.toFixed(3)}× → ${compactUsd(car.tvlCarried)}`],['Huber conditional value',compactUsd(r.conditional_value_usd)],['12-month launch hazard',fmtPct(r.launch_odds_12m)]])}<p class="micro-note">Peer token rate F(t) ${fmtPct(r.peer_token_rate)} · Category rate ${fmtPct(r.catTokenRate)} · Age ${fmtAge(r.age_days)}${car.growthUnreported ? ' · 7d unreported' : ''}.</p><div class="value-banner"><span>Implied launch value<b>${compactUsd(r.implied_value_usd)}</b></span><small>80% peer band<br>${compactUsd(r.value_p10_usd)}–${compactUsd(r.value_p90_usd)}</small></div></section>` +
+    `<section><h3>Where ${esc(r.name)} fits</h3>${renderSizeCurveSvg(r)}${compsTbl}</section>` +
+    `<section><div class="sec-head"><h3>Pro-rata farm economics</h3>${tag(e.verdict)}</div><p class="micro-note">$${fmtInt(st.cap)} on ${esc(e.recommendedChain)} (${e.tier}) · ${e.holdDays}d${e.gasSaved > 0 ? ` · Saves ${fmtUsd(e.gasSaved)} vs ETH L1` : ''}.</p>${kv([['Gross EV ('+st.airdrop+'% pool)',fmtUsd(e.grossEvUsd)],['Gas (setup + weekly + exit)','−'+fmtUsd(e.gasTotalUsd)],['Opportunity ('+radar.params.oppAprPct+'% APR)','−'+fmtUsd(e.oppCostUsd)],['Friction ('+fmtPct(e.frictionRate,2)+')','−'+fmtUsd(e.frictionUsd)],['Net EV / active hour',`${fmtUsd(e.netEvUsd)} / ${fmtUsd(e.netPerHr)}`],['Break-even capital',e.breakevenCapital == null ? 'No positive break-even' : '$'+fmtInt(e.breakevenCapital)]])}</section></div>` +
+    `<div class="drawer-pane"><section><h3>Concrete 6-step farm playbook</h3><p class="micro-note">Mirrored verbatim in board.json. Gross EV spans 12m; costs span the ${e.holdDays}-day hold window.</p><ol class="step-list">${steps}</ol></section></div></div>`;
 }
-function auditTable(headers,rows) {
-	return `<div class="scroll"><table class="audit-table"><thead><tr>${headers.map(c=>`<th>${c}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map((c,i)=>i===0?`<th>${c}</th>`:`<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
-}
+
+const miniTbl = (hs, rs) => `<div class="table-scroll"><table class="audit-tbl"><thead><tr>${hs.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rs.map(r => `<tr>${r.map((c, i) => i ? `<td>${c}</td>` : `<th>${c}</th>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+
 function renderCalibrationView() {
-	const a=audit,m=radar.sizeCurve, om=radar.oddsModel;
-	const metricRow=(name,v)=>[name,v.n,'×'+v.medErr.toFixed(2),fixed(v.rmsle)];
-	const groups=new Map();
-	for(const p of radar.excludedRows) {
-		if(!groups.has(p.exclude_reason)) groups.set(p.exclude_reason,[]);
-		groups.get(p.exclude_reason).push(p);
-	}
-	const ledgerRow=(name,rows)=>[name,rows.length,rows.slice(0,3).map(p=>esc(p.name)).join(' · ')];
-	return `<div class="audit-grid"><article class="panel"><h2>Conditional value</h2><p>Held-out live-token market caps · lower error is better</p>
-		${auditTable(['Validation','Test n','Med. error','RMSLE'],[metricRow('5-fold · Huber',a.cv[0]),metricRow('5-fold · starter',a.cv[1]),metricRow('Walk-forward · Huber',a.walk[0]),metricRow('Walk-forward · starter',a.walk[1]),...['+ raw 7d','+ raw age','+ log chains'].map((n,i)=>metricRow(n,a.cv[i+2]))])}
-		<p>Walk-forward fits the oldest ${a.walkTrain} dated peers. All three extra features increase held-out RMSLE. The production curve uses TVL alone. Value bands combine 60 bootstrap fits with peer residuals. Rank bands vary only the fit.</p>
-		<div class="audit-foot">60 shuffled caps · median error ×${a.valuePlacebo.medErr.toFixed(2)} · RMSLE p = ${fixed(a.valuePlacebo.pValue)}</div></article>
-		<article class="panel"><h2>Tokenization & launch odds</h2><p>Held-out token status · higher AUC and lower Brier are better</p>
-		${auditTable(['Validation','Test n','AUC','Brier'],[['Stratified 5-fold',a.odds.n,fixed(a.odds.auc),fixed(a.odds.brier)],['Fold base rate',a.odds.n,'—',fixed(a.odds.baseBrier)],['Train small → ≥ '+compact(snapshot.floor_usd),a.split.n,fixed(a.split.auc),fixed(a.split.brier)],['Size-split base rate',a.split.n,'—',fixed(a.split.baseBrier)]])}
-		<p>Category rates and feature scales are refit inside each training fold. The 12-month scenario advances listing age by one year along the fitted Weibull age curve. Unlisted ages use a five-year proxy. The conditional annual hazard is bounded at 4–85%. This snapshot contains no future launch outcomes.</p>
-		<div class="audit-foot">60 shuffled labels · mean AUC ${fixed(a.oddsPlacebo.auc)} · AUC p = ${fixed(a.oddsPlacebo.pValue)}</div></article>
-		<article class="panel"><h2>Market cap vs. TVL</h2><p>ln(cap) = ${m.intercept.toFixed(3)} + ${m.slope.toFixed(3)} × ln(TVL) · ${m.n} non-CEX peers</p>${renderSizeCurveSvg()}</article>
-		<article class="panel"><h2>Tokenization by cohort</h2><p>Share with a token record across ${om.n} clean protocols</p>${ratesSvg()}</article></div>
-		<article class="panel ledger"><h2>${L.total}-protocol accounting ledger</h2><p>Every protocol appears once. Parent links are inferred from the supplied watchlist and its published rules.</p>
-		${auditTable(['Population','Count','Examples'],[...Object.entries(tierNames).map(([t,label])=>ledgerRow('Ranked · '+label,radar.fit.universe.rankedPool.filter(r=>r.tier===t))),ledgerRow('Live-token record',radar.livePeers),...Array.from(groups,([name,rows])=>ledgerRow('Excluded · '+name,rows)),['Total',L.total,`${L.ranked} ranked + ${L.live} live + ${L.excluded} excluded`]])}</article>`;
+  const a = audit, c = radar.sizeCurve, om = radar.oddsModel, vr = (l, m) => [l, m.n, `×${m.medErr.toFixed(2)}`, m.rmsle.toFixed(3)];
+  const ex = new Map();
+  radar.excludedRows.forEach(p => { if (!ex.has(p.exclude_reason)) ex.set(p.exclude_reason, []); ex.get(p.exclude_reason).push(p); });
+  const sr = (l, arr) => [l, arr.length, arr.slice(0, 3).map(p => esc(p.name)).join(' · ')];
+  return `<div class="audit-grid"><article class="audit-card"><h2>Conditional value validation</h2><p class="micro-note">Held-out live caps · lower error is better</p>${miniTbl(['Split','n','Med err','RMSLE'],[vr('5-fold · Huber',a.cv[0]),vr('5-fold · starter',a.cv[1]),vr('Walk-fwd · Huber',a.walk[0]),vr('Walk-fwd · starter',a.walk[1]),vr('+ raw 7d',a.cv[2]),vr('+ raw age',a.cv[3]),vr('+ log chains',a.cv[4])])}<p class="micro-note">Walk-fwd trains on oldest ${a.walkTrain} dated peers. All 3 extra terms worsen held-out RMSLE, so curve keeps TVL + bounded 7d carry.</p><div class="placebo-foot">${a.shuffles} shuffled-cap placebos · med err ×${a.valuePlacebo.medErr.toFixed(2)} · RMSLE p = ${a.valuePlacebo.pValue.toFixed(3)}</div></article>` +
+    `<article class="audit-card"><h2>Tokenization &amp; 12m hazard</h2><p class="micro-note">Held-out token status · higher AUC, lower Brier</p>${miniTbl(['Split','n','AUC','Brier'],[['Stratified 5-fold',a.odds.n,a.odds.auc.toFixed(3),a.odds.brier.toFixed(3)],['Fold base rate',a.odds.n,'—',a.odds.baseBrier.toFixed(3)],['Train <$50M → ≥$50M',a.split.n,a.split.auc.toFixed(3),a.split.brier.toFixed(3)],['Size base rate',a.split.n,'—',a.split.baseBrier.toFixed(3)]])}<p class="micro-note">Category EB rates &amp; scalers refit inside each fold. Advancing age +1y on Weibull curve gives 12m hazard (4%–85%), preventing inflated odds for legacy holdouts.</p><div class="placebo-foot">${a.shuffles} shuffled-label placebos · AUC ${a.oddsPlacebo.auc.toFixed(3)} · p = ${a.oddsPlacebo.pValue.toFixed(3)}</div></article>` +
+    `<article class="audit-card"><h2>Market cap vs. TVL curve</h2><p class="micro-note">ln(cap) = ${c.intercept.toFixed(3)} + ${c.slope.toFixed(3)} × ln(TVL) · ${c.n} non-CEX peers</p>${renderSizeCurveSvg(null)}</article>` +
+    `<article class="audit-card"><h2>Tokenization by cohort</h2><p class="micro-note">Observed token share across ${om.n} clean protocols</p>${renderCohortBarsSvg()}</article></div>` +
+    `<article class="audit-card ledger-card"><h2>${ledger.total}-protocol accounting ledger</h2><p class="micro-note">Mutually exclusive partition of every protocol in snapshot.json.</p>${miniTbl(['Bucket','Count','Examples'],[sr('Ranked · Watchlist',radar.fit.universe.rankedPool.filter(r => r.tier === 'watchlist')),sr('Ranked · Early (<$50M)',radar.fit.universe.rankedPool.filter(r => r.tier === 'early')),sr('Ranked · Parent-linked',radar.fit.universe.rankedPool.filter(r => r.tier === 'off_wl')),sr('Separated · Live token',radar.livePeers),...Array.from(ex.entries(),([k,arr]) => sr('Excluded · '+k,arr)),['Total verified',ledger.total,`${ledger.ranked} ranked + ${ledger.live} live + ${ledger.excluded} excluded`]])}</article>`;
 }
-const drawer=$('drawer');
-function syncDrawer() {
-	const r=radar.uiRows.find(p=>p.slug===state.detail);
-	if(!r) {
-		if(drawer.open) drawer.close();
-		drawer.replaceChildren();
-		document.body.classList.remove('detail-open');
-		if(drawerOpener?.isConnected) drawerOpener.focus({preventScroll:true});
-		drawerOpener=null;
-		return;
-	}
-	drawer.innerHTML=renderDetailDrawer(r);
-	if(!drawer.open) {
-		drawerOpener=document.activeElement;
-		drawer.showModal();
-		document.body.classList.add('detail-open');
-		drawer.scrollTop=0;
-		$('close').focus({preventScroll:true});
-	}
+
+const drawerEl = $('detail-drawer');
+function syncDrawerState() {
+  const sel = radar.uiRows.find(r => r.slug === st.detail);
+  if (!sel) {
+    if (drawerEl.open) drawerEl.close();
+    drawerEl.innerHTML = ''; document.body.classList.remove('body-locked');
+    if (focusBack?.isConnected) focusBack.focus({ preventScroll: true });
+    focusBack = null; return;
+  }
+  drawerEl.innerHTML = renderDetailDrawer(sel);
+  if (!drawerEl.open) {
+    focusBack = document.activeElement; drawerEl.showModal();
+    document.body.classList.add('body-locked'); drawerEl.scrollTop = 0;
+    $('btn-close-drawer')?.focus({ preventScroll: true });
+  }
 }
-function closeDrawer() {
-	change({detail:''}); syncDrawer();
+const closeDrawer = () => { patchState({ detail: '' }); syncDrawerState(); };
+const renderTable = () => { const m = $('table-mount'); if (m) m.innerHTML = st.tab === 'board' ? renderBoardTable() : renderLivePeersView(); };
+
+function renderWorkspace() {
+  const fid = document.activeElement?.id;
+  ensureScenario(); renderHeroAndLedger(); renderKpiStrip();
+  const host = $('work-area');
+  if (st.tab === 'calibration') host.innerHTML = renderCalibrationView();
+  else { const p = st.tab === 'peers'; host.innerHTML = `<div class="card-shell">${renderFilterBar(p)}${p ? '' : renderWhatIfBar()}<div id="table-mount"></div></div>`; renderTable(); }
+  if (fid && $(fid)) $(fid).focus({ preventScroll: true });
+  syncDrawerState();
 }
-function results() {
-	$('results').innerHTML=state.tab==='board'?boardTable():renderLivePeersView();
+
+function onHashNavigate() {
+  const next = readHash();
+  if (st && Object.keys(DEF).every(k => k === 'detail' || next[k] === st[k])) { st = next; syncDrawerState(); return; }
+  st = next; renderWorkspace();
 }
-function renderAll() {
-	const active=document.activeElement?.id;
-	scenario(); renderHeading(); renderMetrics();
-	const el=$('workspace');
-	if(state.tab==='calibration') el.innerHTML=renderCalibrationView();
-	else {
-		el.innerHTML=`<div class="surface">${filters(state.tab==='peers')}${state.tab==='board'?whatIf():''}<div id="results"></div></div>`;
-		results();
-	}
-	if(active && $(active)) $(active).focus({preventScroll:true});
-	syncDrawer();
-}
-function navigate() {
-	const next=readHash();
-	if(state && Object.keys(defaultState).every(k=>k==='detail'||next[k]===state[k])) {
-		state=next; syncDrawer(); return;
-	}
-	state=next; renderAll();
-}
-$('workspace').addEventListener('input',event=>{
-	const el=event.target,k=el.id;
-	if(k==='q') {change({q:el.value});results();}
-	if(['cap','airdrop','carry'].includes(k)) {
-		change({[k]:Number(el.value)}); scenario();
-		el.nextElementSibling.value=k==='cap'?'$'+integer(state.cap):k==='carry'?state.carry.toFixed(2):state.airdrop+'%';
-		renderMetrics();results();
-	}
+
+$('work-area').addEventListener('input', ev => {
+  const el = ev.target;
+  if (el.id === 'f-query') { patchState({ q: el.value }); renderTable(); }
+  else if (['s-cap','s-airdrop','s-carry'].includes(el.id)) {
+    const k = el.id === 's-cap' ? 'cap' : el.id === 's-airdrop' ? 'airdrop' : 'carry';
+    patchState({ [k]: Number(el.value) }); ensureScenario();
+    el.nextElementSibling.value = k === 'cap' ? `$${fmtInt(st.cap)}` : k === 'carry' ? st.carry.toFixed(2) : `${st.airdrop}%`;
+    renderKpiStrip(); renderTable();
+  }
 });
-$('workspace').addEventListener('change',event=>{
-	const el=event.target;
-	if(['cat','chain','verdict'].includes(el.id)) {change({[el.id]:el.value});results();}
+$('work-area').addEventListener('change', ev => {
+  const map = { 'f-cat': 'cat', 'f-chain': 'chain', 'f-verdict': 'verdict' };
+  if (map[ev.target.id]) { patchState({ [map[ev.target.id]]: ev.target.value }); renderTable(); }
 });
-$('workspace').addEventListener('click',event=>{
-	const b=event.target.closest('button'), row=event.target.closest('tr[data-slug]');
-	if(b?.dataset.sort) {
-		const sort=b.dataset.sort;
-		change({sort,dir:state.sort===sort?-state.dir:-1});results();
-		document.querySelector(`[data-sort="${sort}"]`)?.focus({preventScroll:true});
-	} else if(b?.dataset.tier) {
-		change({tier:b.dataset.tier});
-		for(const x of document.querySelectorAll('[data-tier]')) x.setAttribute('aria-pressed',String(x===b));
-		results();
-	} else if(b?.id==='reset') {
-		change({cap:model.defaults.capital,airdrop:model.defaults.airdropPct,carry:model.defaults.carryExp});renderAll();
-	} else if(b?.hasAttribute('data-clear')) {
-		change({tier:'all',verdict:'all',cat:'',chain:'',q:''});renderAll();$('q').focus();
-	} else if(row && !event.target.closest('a')) {
-		row.querySelector('a').focus();change({detail:row.dataset.slug},true);syncDrawer();
-	}
+$('work-area').addEventListener('click', ev => {
+  const b = ev.target.closest('button'), tr = ev.target.closest('tr[data-slug]');
+  if (b?.dataset.sort) { const k = b.dataset.sort; patchState({ sort: k, dir: st.sort === k ? -st.dir : -1 }); renderTable(); document.querySelector(`[data-sort="${k}"]`)?.focus({ preventScroll: true }); }
+  else if (b?.dataset.tier) { patchState({ tier: b.dataset.tier }); document.querySelectorAll('[data-tier]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); renderTable(); }
+  else if (b?.id === 'btn-reset') { patchState({ cap: DEF.cap, airdrop: DEF.airdrop, carry: DEF.carry }); renderWorkspace(); }
+  else if (b?.dataset.clear) { patchState({ tier: 'all', verdict: 'all', cat: '', chain: '', q: '' }); renderWorkspace(); }
+  else if (tr && !ev.target.closest('a')) { tr.querySelector('a')?.focus(); patchState({ detail: tr.dataset.slug }, true); syncDrawerState(); }
 });
-drawer.addEventListener('cancel',e=>{e.preventDefault();closeDrawer();});
-drawer.addEventListener('click',e=>{
-	if(e.target.closest('#close') || (e.target===drawer && e.clientX<drawer.getBoundingClientRect().left)) closeDrawer();
-});
-window.addEventListener('hashchange',navigate);
-navigate();
+drawerEl.addEventListener('cancel', ev => { ev.preventDefault(); closeDrawer(); });
+drawerEl.addEventListener('click', ev => { if (ev.target.closest('#btn-close-drawer') || (ev.target === drawerEl && ev.clientX < drawerEl.getBoundingClientRect().left)) closeDrawer(); });
+window.addEventListener('hashchange', onHashNavigate);
+onHashNavigate();
 })();
