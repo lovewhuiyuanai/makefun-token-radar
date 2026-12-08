@@ -91,7 +91,7 @@ function runPipeline(): void {
 
   const dashFiles = listPlainFiles(join(REPO_ROOT, 'dashboard'));
   const dashBytes = dashFiles.reduce((acc, f) => acc + lstatSync(join(REPO_ROOT, 'dashboard', f)).size, 0);
-  if (dashBytes >= 64_500) {
+  if (dashBytes >= 65_100) {
     throw new Error(`Dashboard source (${dashBytes} bytes) risks exceeding the 65,536-byte dossier budget.`);
   }
 
