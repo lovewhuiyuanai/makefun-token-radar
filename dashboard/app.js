@@ -1,4 +1,4 @@
-// Vantage Token Radar v9 — Offline Obsidian Dark Dashboard & 7-Point Browser-Refit Verifier
+// Vantage Token Radar v10 — Offline Obsidian Dark Dashboard & 7-Point Browser-Refit Verifier
 (function(){
 'use strict';
 
@@ -248,7 +248,7 @@ function renderBoardTable(){
       `${usd(r.conditional_value_usd)}${sm(`× ${pct(r.launch_odds_12m)}`)}`,
       `${sp('imp',`<b>${usd(iv)}</b>`)}${sp('vt',`<i style="width:${max(3,round(100*iv/maxVal))}%"></i>`)}${sm(`IQR ${usd(r.value_p25_usd)}–${usd(r.value_p75_usd)}`)}`,
       `${tag(e.verdict)}${sm(`${money(e.netEvUsd,true)} · ${money(e.netPerHr)}/h`)}`,
-    ],` data-slug="${s}"`);
+    ],` data-slug="${s}"${e.verdict==='FARM'?' class="is-farm"':''}`);
   }).join('');
   return mkTbl('rtbl',['Rank'+sm('P10–P90'),'Protocol',`${sortBtn('tvl','TVL')} / ${sortBtn('change_7d','7d')}`,sortBtn('age','Age'),`Cond. × ${sortBtn('odds','12m odds')}`,sortBtn('implied','Implied value'),`${sortBtn('net_ev','Net EV')} / ${sortBtn('net_hr','Hr')}`],body)+emptyHtml(rows.length);
 }
@@ -280,11 +280,11 @@ function renderCurveSvg(sel,hOv,wOv){
 
 function renderCohortSvg(){
   const om=radar.oddsModel, cats=Object.entries(om.categoryRates).sort((a,b)=>(b[1].n-a[1].n)||(a[0]<b[0]?-1:1)).slice(0,5);
-  let b='', y=13;
-  const bar=(l,r,n,cl)=>{ const ry=y-7.5; b+=`<text x="0" y="${y}">${esc(l)}</text><rect class="st" x="128" y="${ry}" width="372" height="6.5" rx="2"/><rect class="${cl}" x="128" y="${ry}" width="${fix(372*(r||0),1)}" height="6.5" rx="2"/><text x="510" y="${y}">${r==null?'—':pct(r,0)} · n ${n}</text>`; y+=13.5; };
-  om.ageBuckets.forEach(x=>bar(x.label,x.rate,x.n,'sage')); y+=5;
+  let b='', y=11;
+  const bar=(l,r,n,cl)=>{ const ry=y-7; b+=`<text x="0" y="${y}">${esc(l)}</text><rect class="st" x="108" y="${ry}" width="420" height="6.5" rx="2"/><rect class="${cl}" x="108" y="${ry}" width="${fix(420*(r||0),1)}" height="6.5" rx="2"/><text x="538" y="${y}">${r==null?'—':pct(r,0)} · n ${n}</text>`; y+=11.8; };
+  om.ageBuckets.forEach(x=>bar(x.label,x.rate,x.n,'sage')); y+=4;
   cats.forEach(([k,e])=>bar(k,e.tok/e.n,e.n,'scat'));
-  return `<svg class="svg" viewBox="0 0 600 ${ceil(y)}">${b}</svg>${div('cl',`${sp('lb','Age')}<span>Top 5 categories</span>`)}`;
+  return `<svg class="svg" viewBox="0 0 610 ${ceil(y)}" preserveAspectRatio="xMinYMid meet">${b}</svg>${div('cl',`${sp('lb','Age')}<span>Top 5 categories</span>`)}`;
 }
 
 const kv=a=>`<dl class="kv">${a.map(([k,v])=>`<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
@@ -326,7 +326,7 @@ function renderDetailDrawer(r){
           `<p class="mn">${eq}</p>`+
           div('vb',`<span>Implied value<b>${usd(r.implied_value_usd)}</b></span>${sm(`IQR ${usd(r.value_p25_usd)}–${usd(r.value_p75_usd)}<br>80% ${usd(r.value_p10_usd)}–${usd(r.value_p90_usd)}`)}`)
         )+
-        sec(`<h3>Where ${esc(r.name)} fits</h3>`,renderCurveSvg(r,100,430)+ct)+
+        sec(`<h3>Where ${esc(r.name)} fits</h3>`,renderCurveSvg(r,126,430)+ct)+
         sec(div('sh',`<h3>Farm economics</h3>${tag(e.verdict)}`),
           `<p class="mn">$${fmtInt(st.cap)} · ${esc(e.recommendedChain)} (${e.tier}) · ${e.holdDays}d${e.gasSaved>0?` · Saves ${money(e.gasSaved)} vs ETH`:''}</p>`+
           kv([
